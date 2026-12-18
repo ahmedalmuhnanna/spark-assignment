@@ -1,0 +1,11 @@
+# data is never committed (assignment rule)
+data/
+spark-warehouse/
+metastore_db/
+derby.log
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+report/outputs/*.stderr.log

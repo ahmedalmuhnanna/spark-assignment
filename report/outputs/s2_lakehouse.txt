@@ -1,0 +1,296 @@
+
+==========================================================================================
+BRONZE: raw records as-is + ingestion metadata
+==========================================================================================
+root
+ |-- inspection_id: integer (nullable = true)
+ |-- dba_name: string (nullable = true)
+ |-- aka_name: string (nullable = true)
+ |-- license_no: string (nullable = true)
+ |-- facility_type: string (nullable = true)
+ |-- risk: string (nullable = true)
+ |-- address: string (nullable = true)
+ |-- city: string (nullable = true)
+ |-- state: string (nullable = true)
+ |-- zip: string (nullable = true)
+ |-- inspection_date_raw: string (nullable = true)
+ |-- inspection_type: string (nullable = true)
+ |-- results: string (nullable = true)
+ |-- violations: string (nullable = true)
+ |-- latitude: double (nullable = true)
+ |-- longitude: double (nullable = true)
+ |-- location: string (nullable = true)
+ |-- inspection_year: integer (nullable = true)
+ |-- _ingest_ts: timestamp (nullable = true)
+ |-- _source: string (nullable = true)
+ |-- _batch_id: string (nullable = true)
+
+bronze rows: 320,014
+
+==========================================================================================
+SILVER profiling: problems found in Bronze before cleaning
+==========================================================================================
++------+---------+------------------+--------+--------+---------------+------------+-------------+
+|  rows|null_risk|null_facility_type|null_zip|null_lat|null_violations|null_license|null_dba_name|
++------+---------+------------------+--------+--------+---------------+------------+-------------+
+|320014|       88|              5368|      43|    1069|          90510|          19|            0|
++------+---------+------------------+--------+--------+---------------+------------+-------------+
+
+distinct raw facility_type values: 530
+distinct facility_type after case-normalisation: 476
+raw city spellings (top 15):
++-----------------+------+
+|city             |count |
++-----------------+------+
+|CHICAGO          |318686|
+|Chicago          |547   |
+|NULL             |185   |
+|chicago          |175   |
+|CCHICAGO         |62    |
+|SCHAUMBURG       |30    |
+|EVANSTON         |28    |
+|CHicago          |22    |
+|MAYWOOD          |15    |
+|ELK GROVE VILLAGE|13    |
+|OAK PARK         |12    |
+|CHICAGOCHICAGO   |12    |
+|CHICAGOO         |11    |
+|SKOKIE           |10    |
+|CHICAGO.         |10    |
++-----------------+------+
+only showing top 15 rows
+
+==========================================================================================
+SILVER: clean, validate, deduplicate
+==========================================================================================
+bronze rows 320,014 -> silver rows 319,617 + quarantined 397
+
+Data-quality results:
++----------------------+-----------+-----------+----------+----------+
+|rule                  |quarantines|failed_rows|total_rows|failed_pct|
++----------------------+-----------+-----------+----------+----------+
+|dba_name_not_null     |true       |0          |320014    |0.0       |
+|inspection_date_valid |true       |0          |320014    |0.0       |
+|fail_has_violations   |false      |3673       |320014    |1.148     |
+|duplicate_record      |true       |397        |320014    |0.124     |
+|inspection_id_not_null|true       |0          |320014    |0.0       |
+|lat_lon_in_chicago    |true       |0          |320014    |0.0       |
+|zip_present           |false      |43         |320014    |0.013     |
+|facility_type_known   |false      |5368       |320014    |1.677     |
+|risk_known            |false      |88         |320014    |0.027     |
+|license_present       |false      |864        |320014    |0.27      |
+|results_in_domain     |true       |0          |320014    |0.0       |
+|lat_lon_present       |false      |1069       |320014    |0.334     |
++----------------------+-----------+-----------+----------+----------+
+
+Quarantine by reason / first failed rule:
++-----------------+-------------------+-----+
+|quarantine_reason|first_rule         |count|
++-----------------+-------------------+-----+
+|duplicate_record |NULL               |363  |
+|duplicate_record |facility_type_known|19   |
+|duplicate_record |fail_has_violations|9    |
+|duplicate_record |license_present    |6    |
++-----------------+-------------------+-----+
+
+Sample quarantined rows:
++-------------+---------------------------+---------------+------------------+--------------+---------------+---------------------+-----------------+
+|inspection_id|dba_name                   |inspection_date|results           |latitude      |longitude      |dq_errors            |quarantine_reason|
++-------------+---------------------------+---------------+------------------+--------------+---------------+---------------------+-----------------+
+|1138370      |AMERICA'S DOG              |2012-06-28     |Pass              |41.89209413686|-87.61156988395|[license_present]    |duplicate_record |
+|569400       |CHURRO FACTORY             |2011-06-08     |Pass              |41.89209413686|-87.61156988395|[license_present]    |duplicate_record |
+|1583256      |MARGARET MANOR INC         |2015-08-14     |Pass w/ Conditions|41.90280868656|-87.63726643213|[]                   |duplicate_record |
+|580145       |ILLINOIS SPORTSERVICE INC  |2011-03-28     |Fail              |41.83078366228|-87.63529578305|[]                   |duplicate_record |
+|580150       |ILLINOIS SPORTSERVICE INC  |2011-03-28     |Fail              |41.83078366228|-87.63529578305|[]                   |duplicate_record |
+|537279       |ILLINOIS SPORTSERVICE INC  |2011-03-29     |Pass              |41.83078366228|-87.63529578305|[]                   |duplicate_record |
+|579581       |RINCONCITO SUDAMERICANO INC|2011-03-08     |Out of Business   |41.92738885344|-87.70442805669|[facility_type_known]|duplicate_record |
+|1372631      |THE GREAT STATE FARE       |2014-08-14     |Out of Business   |41.88458626715|-87.63101044589|[]                   |duplicate_record |
++-------------+---------------------------+---------------+------------------+--------------+---------------+---------------------+-----------------+
+only showing top 8 rows
+Silver after cleaning:
+root
+ |-- inspection_id: integer (nullable = true)
+ |-- dba_name: string (nullable = true)
+ |-- aka_name: string (nullable = true)
+ |-- license_no: long (nullable = true)
+ |-- facility_type: string (nullable = true)
+ |-- risk: string (nullable = true)
+ |-- risk_level: integer (nullable = true)
+ |-- address: string (nullable = true)
+ |-- city: string (nullable = true)
+ |-- state: string (nullable = true)
+ |-- zip: string (nullable = true)
+ |-- inspection_date: date (nullable = true)
+ |-- inspection_year: integer (nullable = true)
+ |-- inspection_month: integer (nullable = true)
+ |-- inspection_type: string (nullable = true)
+ |-- is_reinspection: boolean (nullable = true)
+ |-- results: string (nullable = true)
+ |-- is_pass: boolean (nullable = true)
+ |-- is_fail: boolean (nullable = true)
+ |-- violations: string (nullable = true)
+ |-- violation_count: integer (nullable = true)
+ |-- latitude: double (nullable = true)
+ |-- longitude: double (nullable = true)
+ |-- dq_errors: array (nullable = true)
+ |    |-- element: string (containsNull = true)
+ |-- _ingest_ts: timestamp (nullable = true)
+ |-- _batch_id: string (nullable = true)
+
+distinct facility_type: 474
++-------+----------+------+
+|   risk|risk_level| count|
++-------+----------+------+
+|Unknown|      NULL|    88|
+|    All|         0|    93|
+|   High|         1|238361|
+| Medium|         2| 56376|
+|    Low|         3| 24699|
++-------+----------+------+
+
++----------+------+
+|      city| count|
++----------+------+
+|   CHICAGO|319145|
+|      NULL|   185|
+|SCHAUMBURG|    30|
+|  EVANSTON|    28|
+|   MAYWOOD|    16|
++----------+------+
+only showing top 5 rows
+
+==========================================================================================
+SILVER: violations parsed into one row per violation
+==========================================================================================
+violation rows: 1,034,607
+unparsed (no violation number): 0
++-------------+----------------+-----------------------------------------------------------------+------------------------------------------------------------+
+|inspection_id|violation_number|violation_title                                                  |comments                                                    |
++-------------+----------------+-----------------------------------------------------------------+------------------------------------------------------------+
+|2370163      |48              |WAREWASHING FACILITIES: INSTALLED, MAINTAINED & USED; TEST STRIPS|NOTED PREMISE USING A HIGH TEMPERATURE DISH WASHER WITH GAUG|
+|2370163      |51              |PLUMBING INSTALLED; PROPER BACKFLOW DEVICES                      |DELI PREP AREA HANDWASH BOWL FAUCET LEAKING, DELI 3-COMPARTM|
+|2370163      |55              |PHYSICAL FACILITIES INSTALLED, MAINTAINED & CLEAN                |FLOOR LITTERED ALONG WALLS AND CORNERS OUTSIDE OF OSCO LIQUO|
+|2386823      |37              |FOOD PROPERLY LABELED; ORIGINAL CONTAINER                        |OBSERVED NO LABELS ON MOCHI ICE CREAM PACKAGED ON SITE, IN T|
+|2386823      |55              |PHYSICAL FACILITIES INSTALLED, MAINTAINED & CLEAN                |OBSERVED EXCESSIVE WATER POOLING AND DEBRIS BUILD UP IN SPAC|
++-------------+----------------+-----------------------------------------------------------------+------------------------------------------------------------+
+only showing top 5 rows
+
+==========================================================================================
+GOLD tables
+==========================================================================================
+gold_outcomes_by_month       rows=1,201
+gold_outcomes_by_risk        rows=5
+gold_outcomes_by_facility    rows=462
+gold_outcomes_by_zip         rows=138
+gold_violation_stats         rows=110
+gold_kpis_by_year            rows=17
+
+gold_kpis_by_year:
++---------------+-----------+---------+---------+--------------+----------------------+
+|inspection_year|inspections|pass_rate|fail_rate|avg_violations|reinspection_pass_rate|
++---------------+-----------+---------+---------+--------------+----------------------+
+|           2010|      17284|   0.7397|   0.2603|          3.15|                 0.871|
+|           2011|      17467|   0.7511|   0.2489|          3.45|                0.8956|
+|           2012|      16014|   0.7726|   0.2274|          3.56|                0.9148|
+|           2013|      17067|   0.8038|   0.1962|          3.43|                0.9369|
+|           2014|      18618|   0.8003|   0.1997|          3.59|                0.9344|
+|           2015|      17889|   0.7984|   0.2016|          3.63|                0.9332|
+|           2016|      19857|   0.7836|   0.2164|          3.41|                0.9313|
+|           2017|      18498|   0.7772|   0.2228|          3.34|                0.9237|
+|           2018|      14849|   0.7766|   0.2234|          4.41|                0.8948|
+|           2019|      16120|   0.7759|   0.2241|           5.5|                0.8916|
+|           2020|      12600|   0.7671|   0.2329|          4.32|                0.8832|
+|           2021|      13139|    0.769|    0.231|          4.11|                0.8919|
+|           2022|      14284|   0.7513|   0.2487|          3.81|                0.8693|
+|           2023|      15413|   0.7512|   0.2488|          3.88|                0.8686|
+|           2024|      15995|   0.7824|   0.2176|          3.76|                0.8923|
+|           2025|      16058|   0.7888|   0.2112|          3.53|                0.8957|
+|           2026|      13242|   0.7848|   0.2152|          3.35|                0.8924|
++---------------+-----------+---------+---------+--------------+----------------------+
+
+
+==========================================================================================
+DELTA OPERATIONS DEMO (table: delta_ops_demo, built from Silver 2025 data)
+==========================================================================================
+v0  CREATE: Jan-Jun 2025
+    rows: 9923
+v1  APPEND: Jul-Dec 2025
+    rows: 19201
+v2  MERGE (upsert): 5 corrected results for existing ids + 3 new ids from 2026
+    rows: 19204
+    corrected ids: [2609906, 2609908, 2609919, 2609920, 2609924]
+v3  SCHEMA EVOLUTION: append rows with a new column `inspector_note` (mergeSchema)
+    without mergeSchema -> AnalysisException [_LEGACY_ERROR_TEMP_DELTA_0007] A schema mismatch detected when writing to the Delta table (Table ID: 4145b5b3-dd9c-4faf-9883-1f0bf58d4bc9).
+root
+ |-- inspection_id: integer (nullable = true)
+ |-- dba_name: string (nullable = true)
+ |-- facility_type: string (nullable = true)
+ |-- risk: string (nullable = true)
+ |-- risk_level: integer (nullable = true)
+ |-- inspection_date: date (nullable = true)
+ |-- results: string (nullable = true)
+ |-- violation_count: integer (nullable = true)
+ |-- inspector_note: string (nullable = true)
+
+v4  CONSTRAINT: CHECK (risk_level IS NULL OR risk_level BETWEEN 0 AND 3)
+v5  CONSTRAINT: CHECK results domain
+    bad row (risk_level=7) rejected -> Py4JJavaError
+    [': org.apache.spark.sql.delta.schema.DeltaInvariantViolationException: [DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint valid_risk_level ((risk_level IS NULL) OR between(risk_level, 0, 3)) violated by row with values:']
++----------------------------------+-----------------------------------------------------------------------------------------------------------------------------+
+|key                               |value                                                                                                                        |
++----------------------------------+-----------------------------------------------------------------------------------------------------------------------------+
+|delta.constraints.valid_results   |results IN ( 'Pass' , 'Pass w/ Conditions' , 'Fail' , 'No Entry' , 'Not Ready' , 'Out of Business' , 'Business Not Located' )|
+|delta.constraints.valid_risk_level|risk_level IS NULL OR risk_level BETWEEN 0 AND 3                                                                             |
++----------------------------------+-----------------------------------------------------------------------------------------------------------------------------+
+
+
+==========================================================================================
+TABLE HISTORY (DESCRIBE HISTORY)
+==========================================================================================
++-------+-----------------------+--------------+------------------------------------------------------------+-------------+--------------------+---------------------+
+|version|              timestamp|     operation|                                         operationParameters|numOutputRows|numTargetRowsUpdated|numTargetRowsInserted|
++-------+-----------------------+--------------+------------------------------------------------------------+-------------+--------------------+---------------------+
+|      0|2026-12-18 01:58:09.755|         WRITE|                      {mode -> Overwrite, partitionBy -> []}|         9923|                NULL|                 NULL|
+|      1|2026-12-18 01:58:10.376|         WRITE|                         {mode -> Append, partitionBy -> []}|         9278|                NULL|                 NULL|
+|      2|2026-12-18 01:58:11.884|         MERGE|{predicate -> ["(inspection_id#28275 = inspection_id#2835...|         6217|                   5|                    3|
+|      3|2026-12-18 01:58:12.871|         WRITE|                         {mode -> Append, partitionBy -> []}|            4|                NULL|                 NULL|
+|      4|2026-12-18 01:58:13.436|ADD CONSTRAINT|{name -> valid_risk_level, expr -> risk_level IS NULL OR ...|         NULL|                NULL|                 NULL|
+|      5|2026-12-18 01:58:14.051|ADD CONSTRAINT|{name -> valid_results, expr -> results IN ( 'Pass' , 'Pa...|         NULL|                NULL|                 NULL|
++-------+-----------------------+--------------+------------------------------------------------------------+-------------+--------------------+---------------------+
+
+
+==========================================================================================
+TIME TRAVEL
+==========================================================================================
+versionAsOf 0: rows=9,923 columns=8
+versionAsOf 1: rows=19,201 columns=8
+versionAsOf 2: rows=19,204 columns=8
+versionAsOf 3: rows=19,208 columns=9
+
+inspection 2609906 before MERGE (v1) vs after (latest):
++-------------+-------+
+|inspection_id|results|
++-------------+-------+
+|      2609906|   Fail|
++-------------+-------+
+
++-------------+------------------+
+|inspection_id|           results|
++-------------+------------------+
+|      2609906|Pass w/ Conditions|
++-------------+------------------+
+
+timestampAsOf 2026-12-18 01:58:10.376 (commit time of v1) -> rows: 19201
++-------+
+|rows_v0|
++-------+
+|   9923|
++-------+
+
+Silver table history:
++-------+---------+-------------+
+|version|operation|numOutputRows|
++-------+---------+-------------+
+|      0|    WRITE|       319617|
++-------+---------+-------------+
+

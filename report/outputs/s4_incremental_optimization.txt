@@ -1,0 +1,514 @@
+
+==========================================================================================
+INCREMENTAL LOAD: 3 date-based batches (initial + 2 incremental)
+==========================================================================================
+b1_2024: INITIAL LOAD (write)   read=19,228 inserted=19,226 updated=0 table_rows=19,226 version=0
+b2_2025: INCREMENTAL (MERGE)    read=19,205 inserted=19,201 updated=0 table_rows=38,427 version=1
+b3_2026: INCREMENTAL (MERGE)    read=15,666 inserted=15,663 updated=0 table_rows=54,090 version=2
+
+==========================================================================================
+IDEMPOTENCY: rerun batch b2_2025 and b3_2026
+==========================================================================================
+b2_2025: RERUN: nothing new     read=19,205 inserted=0 updated=0 table_rows=54,090 version=2
+b3_2026: RERUN: nothing new     read=15,666 inserted=0 updated=0 table_rows=54,090 version=2
+rows before rerun=54,090 after rerun=54,090 duplicate inspection_ids=0
+
+batch log (inc_batch_log):
++--------+----------+----------+--------------------+---------+--------+-------+----------------+-------------+
+|batch_id|start     |end       |operation           |rows_read|inserted|updated|table_rows_after|delta_version|
++--------+----------+----------+--------------------+---------+--------+-------+----------------+-------------+
+|b1_2024 |2024-01-01|2024-12-31|INITIAL LOAD (write)|19228    |19226   |0      |19226           |0            |
+|b2_2025 |2025-01-01|2025-12-31|INCREMENTAL (MERGE) |19205    |19201   |0      |38427           |1            |
+|b3_2026 |2026-01-01|2026-12-31|INCREMENTAL (MERGE) |15666    |15663   |0      |54090           |2            |
+|b2_2025 |2025-01-01|2025-12-31|RERUN: nothing new  |19205    |0       |0      |54090           |2            |
+|b3_2026 |2026-01-01|2026-12-31|RERUN: nothing new  |15666    |0       |0      |54090           |2            |
++--------+----------+----------+--------------------+---------+--------+-------+----------------+-------------+
+
+rows per batch in the target table:
++---------+-----+
+|_batch_id|count|
++---------+-----+
+|  b1_2024|19226|
+|  b2_2025|19201|
+|  b3_2026|15663|
++---------+-----+
+
+history of the incremental table:
++-------+---------+---------------------+--------------------+-------------+
+|version|operation|numTargetRowsInserted|numTargetRowsUpdated|numOutputRows|
++-------+---------+---------------------+--------------------+-------------+
+|      0|    WRITE|                 NULL|                NULL|        19226|
+|      1|    MERGE|                19201|                   0|        19201|
+|      2|    MERGE|                15663|                   0|        15663|
++-------+---------+---------------------+--------------------+-------------+
+
+
+==========================================================================================
+OPT 1: PARTITION PRUNING (flat Parquet vs Parquet partitioned by inspection_year)
+==========================================================================================
+--- BEFORE A (partitioned table, filter NOT on partition column):
+== Physical Plan ==
+AdaptiveSparkPlan (9)
++- Sort (8)
+   +- Exchange (7)
+      +- HashAggregate (6)
+         +- Exchange (5)
+            +- HashAggregate (4)
+               +- Project (3)
+                  +- Filter (2)
+                     +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [4]: [facility_type#17653, inspection_date_raw#17659, violations#17662, inspection_year#17666]
+Batched: true
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/parquet/inspections_snappy]
+ReadSchema: struct<facility_type:string,inspection_date_raw:string,violations:string>
+
+(2) Filter
+Input [4]: [facility_type#17653, inspection_date_raw#17659, violations#17662, inspection_year#17666]
+Condition : (year(cast(gettimestamp(inspection_date_raw#17659, MM/dd/yyyy, TimestampType, try_to_timestamp, Some(UTC), true) as date)) = 2025)
+
+(3) Project
+Output [2]: [facility_type#17653, violations#17662]
+Input [4]: [facility_type#17653, inspection_date_raw#17659, violations#17662, inspection_year#17666]
+
+(4) HashAggregate
+Input [2]: [facility_type#17653, violations#17662]
+Keys [1]: [facility_type#17653]
+Functions [2]: [partial_count(1), partial_avg(length(violations#17662))]
+Aggregate Attributes [3]: [count#18339L, sum#18340, count#18341L]
+Results [4]: [facility_type#17653, count#18342L, sum#18343, count#18344L]
+
+(5) Exchange
+Input [4]: [facility_type#17653, count#18342L, sum#18343, count#18344L]
+Arguments: hashpartitioning(facility_type#17653, 16), ENSURE_REQUIREMENTS, [plan_id=9257]
+
+(6) HashAggregate
+Input [4]: [facility_type#17653, count#18342L, sum#18343, count#18344L]
+Keys [1]: [facility_type#17653]
+Functions [2]: [count(1), avg(length(violations#17662))]
+Aggregate Attributes [2]: [count(1)#18337L, avg(length(violations#17662))#18338]
+Results [3]: [facility_type#17653, count(1)#18337L AS n#18317L, avg(length(violations#17662))#18338 AS avg_len#18318]
+
+(7) Exchange
+Input [3]: [facility_type#17653, n#18317L, avg_len#18318]
+Arguments: rangepartitioning(n#18317L DESC NULLS LAST, 16), ENSURE_REQUIREMENTS, [plan_id=9260]
+
+(8) Sort
+Input [3]: [facility_type#17653, n#18317L, avg_len#18318]
+Arguments: [n#18317L DESC NULLS LAST], true, 0
+
+(9) AdaptiveSparkPlan
+Output [3]: [facility_type#17653, n#18317L, avg_len#18318]
+Arguments: isFinalPlan=false
+
+
+--- BEFORE B (flat table, filter on inspection_year column):
+== Physical Plan ==
+AdaptiveSparkPlan (9)
++- Sort (8)
+   +- Exchange (7)
+      +- HashAggregate (6)
+         +- Exchange (5)
+            +- HashAggregate (4)
+               +- Project (3)
+                  +- Filter (2)
+                     +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [3]: [facility_type#17635, violations#17644, inspection_year#17648]
+Batched: true
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/parquet/inspections_snappy_flat]
+PushedFilters: [IsNotNull(inspection_year), EqualTo(inspection_year,2025)]
+ReadSchema: struct<facility_type:string,violations:string,inspection_year:int>
+
+(2) Filter
+Input [3]: [facility_type#17635, violations#17644, inspection_year#17648]
+Condition : (isnotnull(inspection_year#17648) AND (inspection_year#17648 = 2025))
+
+(3) Project
+Output [2]: [facility_type#17635, violations#17644]
+Input [3]: [facility_type#17635, violations#17644, inspection_year#17648]
+
+(4) HashAggregate
+Input [2]: [facility_type#17635, violations#17644]
+Keys [1]: [facility_type#17635]
+Functions [2]: [partial_count(1), partial_avg(length(violations#17644))]
+Aggregate Attributes [3]: [count#18367L, sum#18368, count#18369L]
+Results [4]: [facility_type#17635, count#18370L, sum#18371, count#18372L]
+
+(5) Exchange
+Input [4]: [facility_type#17635, count#18370L, sum#18371, count#18372L]
+Arguments: hashpartitioning(facility_type#17635, 16), ENSURE_REQUIREMENTS, [plan_id=9281]
+
+(6) HashAggregate
+Input [4]: [facility_type#17635, count#18370L, sum#18371, count#18372L]
+Keys [1]: [facility_type#17635]
+Functions [2]: [count(1), avg(length(violations#17644))]
+Aggregate Attributes [2]: [count(1)#18365L, avg(length(violations#17644))#18366]
+Results [3]: [facility_type#17635, count(1)#18365L AS n#18345L, avg(length(violations#17644))#18366 AS avg_len#18346]
+
+(7) Exchange
+Input [3]: [facility_type#17635, n#18345L, avg_len#18346]
+Arguments: rangepartitioning(n#18345L DESC NULLS LAST, 16), ENSURE_REQUIREMENTS, [plan_id=9284]
+
+(8) Sort
+Input [3]: [facility_type#17635, n#18345L, avg_len#18346]
+Arguments: [n#18345L DESC NULLS LAST], true, 0
+
+(9) AdaptiveSparkPlan
+Output [3]: [facility_type#17635, n#18345L, avg_len#18346]
+Arguments: isFinalPlan=false
+
+
+--- AFTER (partitioned table, filter on partition column):
+== Physical Plan ==
+AdaptiveSparkPlan (8)
++- Sort (7)
+   +- Exchange (6)
+      +- HashAggregate (5)
+         +- Exchange (4)
+            +- HashAggregate (3)
+               +- Project (2)
+                  +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [3]: [facility_type#17653, violations#17662, inspection_year#17666]
+Batched: true
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/parquet/inspections_snappy]
+PartitionFilters: [isnotnull(inspection_year#17666), (inspection_year#17666 = 2025)]
+ReadSchema: struct<facility_type:string,violations:string>
+
+(2) Project
+Output [2]: [facility_type#17653, violations#17662]
+Input [3]: [facility_type#17653, violations#17662, inspection_year#17666]
+
+(3) HashAggregate
+Input [2]: [facility_type#17653, violations#17662]
+Keys [1]: [facility_type#17653]
+Functions [2]: [partial_count(1), partial_avg(length(violations#17662))]
+Aggregate Attributes [3]: [count#18395L, sum#18396, count#18397L]
+Results [4]: [facility_type#17653, count#18398L, sum#18399, count#18400L]
+
+(4) Exchange
+Input [4]: [facility_type#17653, count#18398L, sum#18399, count#18400L]
+Arguments: hashpartitioning(facility_type#17653, 16), ENSURE_REQUIREMENTS, [plan_id=9303]
+
+(5) HashAggregate
+Input [4]: [facility_type#17653, count#18398L, sum#18399, count#18400L]
+Keys [1]: [facility_type#17653]
+Functions [2]: [count(1), avg(length(violations#17662))]
+Aggregate Attributes [2]: [count(1)#18393L, avg(length(violations#17662))#18394]
+Results [3]: [facility_type#17653, count(1)#18393L AS n#18373L, avg(length(violations#17662))#18394 AS avg_len#18374]
+
+(6) Exchange
+Input [3]: [facility_type#17653, n#18373L, avg_len#18374]
+Arguments: rangepartitioning(n#18373L DESC NULLS LAST, 16), ENSURE_REQUIREMENTS, [plan_id=9306]
+
+(7) Sort
+Input [3]: [facility_type#17653, n#18373L, avg_len#18374]
+Arguments: [n#18373L DESC NULLS LAST], true, 0
+
+(8) AdaptiveSparkPlan
+Output [3]: [facility_type#17653, n#18373L, avg_len#18374]
+Arguments: isFinalPlan=false
+
+
+files scanned without pruning: 24 (110.2 MB)
+files scanned with pruning   : 1 (6.2 MB)
+
+flat table, year column filter      : 0.132s
+
+>>> partition pruning (vs. no-pruning filter): before 0.250s  after 0.123s  speed-up x2.0
+
+==========================================================================================
+OPT 2: CACHING a reused, expensive intermediate DataFrame
+==========================================================================================
+--- plan with cache (note InMemoryTableScan / InMemoryRelation):
+== Physical Plan ==
+AdaptiveSparkPlan (15)
++- HashAggregate (14)
+   +- Exchange (13)
+      +- HashAggregate (12)
+         +- InMemoryTableScan (1)
+               +- InMemoryRelation (2)
+                     +- * Project (11)
+                        +- * Project (10)
+                           +- * Generate (9)
+                              +- * Project (8)
+                                 +- * Project (7)
+                                    +- * Project (6)
+                                       +- * Filter (5)
+                                          +- * ColumnarToRow (4)
+                                             +- Scan parquet  (3)
+
+
+(1) InMemoryTableScan
+Output [1]: [violation_number#18453]
+Arguments: [violation_number#18453]
+
+(2) InMemoryRelation
+Arguments: [inspection_id#18401, inspection_date#18432, inspection_year#18433, results#18430, facility_type#18440, risk#18445, pos#18451, violation_number#18453, violation_title#18454, comments#18456, code_version#18457], StorageLevel(disk, memory, deserialized, 1 replicas)
+
+(3) Scan parquet 
+Output [7]: [inspection_id#18401, facility_type#18405, risk#18406, inspection_date_raw#18411, results#18413, violations#18414, inspection_year#18418]
+Batched: true
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/parquet/inspections_snappy]
+ReadSchema: struct<inspection_id:int,facility_type:string,risk:string,inspection_date_raw:string,results:string,violations:string>
+
+(4) ColumnarToRow [codegen id : 1]
+Input [7]: [inspection_id#18401, facility_type#18405, risk#18406, inspection_date_raw#18411, results#18413, violations#18414, inspection_year#18418]
+
+(5) Filter [codegen id : 1]
+Input [7]: [inspection_id#18401, facility_type#18405, risk#18406, inspection_date_raw#18411, results#18413, violations#18414, inspection_year#18418]
+Condition : CASE WHEN (regexp_replace(trim(violations#18414, None), \s+,  , 1) = ) THEN false ELSE isnotnull(regexp_replace(trim(violations#18414, None), \s+,  , 1)) END
+
+(6) Project [codegen id : 1]
+Output [6]: [inspection_id#18401, CASE WHEN (regexp_replace(trim(facility_type#18405, None), \s+,  , 1) = ) THEN null ELSE regexp_replace(trim(facility_type#18405, None), \s+,  , 1) END AS facility_type#18423, CASE WHEN (regexp_replace(trim(risk#18406, None), \s+,  , 1) = ) THEN null ELSE regexp_replace(trim(risk#18406, None), \s+,  , 1) END AS risk#18424, CASE WHEN (regexp_replace(trim(results#18413, None), \s+,  , 1) = ) THEN null ELSE regexp_replace(trim(results#18413, None), \s+,  , 1) END AS results#18430, CASE WHEN (regexp_replace(trim(violations#18414, None), \s+,  , 1) = ) THEN null ELSE regexp_replace(trim(violations#18414, None), \s+,  , 1) END AS violations#18431, cast(gettimestamp(inspection_date_raw#18411, MM/dd/yyyy, TimestampType, try_to_timestamp, Some(UTC), true) as date) AS inspection_date#18432]
+Input [7]: [inspection_id#18401, facility_type#18405, risk#18406, inspection_date_raw#18411, results#18413, violations#18414, inspection_year#18418]
+
+(7) Project [codegen id : 1]
+Output [7]: [inspection_id#18401, coalesce(initcap(lower(facility_type#18423)), Unknown) AS facility_type#18440, results#18430, violations#18431, year(inspection_date#18432) AS inspection_year#18433, inspection_date#18432, CASE WHEN RLIKE(risk#18424, ^Risk [123]) THEN cast(regexp_extract(risk#18424, Risk (\d), 1) as int) WHEN (risk#18424 = All) THEN 0 END AS risk_level#18444]
+Input [6]: [inspection_id#18401, facility_type#18423, risk#18424, results#18430, violations#18431, inspection_date#18432]
+
+(8) Project [codegen id : 1]
+Output [7]: [inspection_id#18401, facility_type#18440, CASE WHEN (risk_level#18444 = 1) THEN High WHEN (risk_level#18444 = 2) THEN Medium WHEN (risk_level#18444 = 3) THEN Low WHEN (risk_level#18444 = 0) THEN All ELSE Unknown END AS risk#18445, results#18430, violations#18431, inspection_year#18433, inspection_date#18432]
+Input [7]: [inspection_id#18401, facility_type#18440, results#18430, violations#18431, inspection_year#18433, inspection_date#18432, risk_level#18444]
+
+(9) Generate [codegen id : 1]
+Input [7]: [inspection_id#18401, facility_type#18440, risk#18445, results#18430, violations#18431, inspection_year#18433, inspection_date#18432]
+Arguments: posexplode(split(violations#18431, \s\|\s, -1)), [inspection_id#18401, facility_type#18440, risk#18445, results#18430, inspection_year#18433, inspection_date#18432], false, [pos#18451, raw#18452]
+
+(10) Project [codegen id : 1]
+Output [10]: [inspection_id#18401, inspection_date#18432, inspection_year#18433, results#18430, facility_type#18440, risk#18445, pos#18451, cast(regexp_extract(raw#18452, ^\s*(\d+)\.\s*(.*?)(?:\s+-\s+Comments:\s*(.*))?$, 1) as int) AS violation_number#18453, upper(trim(regexp_extract(raw#18452, ^\s*(\d+)\.\s*(.*?)(?:\s+-\s+Comments:\s*(.*))?$, 2), None)) AS violation_title#18454, regexp_extract(raw#18452, ^\s*(\d+)\.\s*(.*?)(?:\s+-\s+Comments:\s*(.*))?$, 3) AS comments#18455]
+Input [8]: [inspection_id#18401, facility_type#18440, risk#18445, results#18430, inspection_year#18433, inspection_date#18432, pos#18451, raw#18452]
+
+(11) Project [codegen id : 1]
+Output [11]: [inspection_id#18401, inspection_date#18432, inspection_year#18433, results#18430, facility_type#18440, risk#18445, pos#18451, violation_number#18453, violation_title#18454, CASE WHEN (comments#18455 = ) THEN null ELSE comments#18455 END AS comments#18456, CASE WHEN (inspection_date#18432 >= 2018-07-01) THEN 2018+ ELSE pre-2018 END AS code_version#18457]
+Input [10]: [inspection_id#18401, inspection_date#18432, inspection_year#18433, results#18430, facility_type#18440, risk#18445, pos#18451, violation_number#18453, violation_title#18454, comments#18455]
+
+(12) HashAggregate
+Input [1]: [violation_number#18453]
+Keys [1]: [violation_number#18453]
+Functions [1]: [partial_count(1)]
+Aggregate Attributes [1]: [count#22693L]
+Results [2]: [violation_number#18453, count#22694L]
+
+(13) Exchange
+Input [2]: [violation_number#18453, count#22694L]
+Arguments: hashpartitioning(violation_number#18453, 16), ENSURE_REQUIREMENTS, [plan_id=11487]
+
+(14) HashAggregate
+Input [2]: [violation_number#18453, count#22694L]
+Keys [1]: [violation_number#18453]
+Functions [1]: [count(1)]
+Aggregate Attributes [1]: [count(1)#22527L]
+Results [2]: [violation_number#18453, count(1)#22527L AS count#22515L]
+
+(15) AdaptiveSparkPlan
+Output [2]: [violation_number#18453, count#22515L]
+Arguments: isFinalPlan=false
+
+
+
+>>> caching (3 queries on parsed violations): before 10.780s  after 0.187s  speed-up x57.8
+
+==========================================================================================
+OPT 3: BROADCAST JOIN vs SORT-MERGE JOIN (1M violation facts x small violation dimension)
+==========================================================================================
+fact rows: 1,034,607   dimension rows: 110
+--- BEFORE (sort-merge join):
+== Physical Plan ==
+AdaptiveSparkPlan (15)
++- HashAggregate (14)
+   +- Exchange (13)
+      +- HashAggregate (12)
+         +- Project (11)
+            +- SortMergeJoin Inner (10)
+               :- Sort (5)
+               :  +- Exchange (4)
+               :     +- Project (3)
+               :        +- Filter (2)
+               :           +- Scan parquet  (1)
+               +- Sort (9)
+                  +- Exchange (8)
+                     +- Filter (7)
+                        +- Scan parquet  (6)
+
+
+(1) Scan parquet 
+Output [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+Batched: true
+Location: PreparedDeltaFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/lakehouse/silver_violations]
+PushedFilters: [IsNotNull(code_version), IsNotNull(violation_number)]
+ReadSchema: struct<facility_type:string,violation_number:int,code_version:string>
+
+(2) Filter
+Input [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+Condition : (isnotnull(code_version#22705) AND isnotnull(violation_number#22702))
+
+(3) Project
+Output [3]: [violation_number#22702, code_version#22705, facility_type#22699]
+Input [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+
+(4) Exchange
+Input [3]: [violation_number#22702, code_version#22705, facility_type#22699]
+Arguments: hashpartitioning(code_version#22705, violation_number#22702, 16), ENSURE_REQUIREMENTS, [plan_id=13381]
+
+(5) Sort
+Input [3]: [violation_number#22702, code_version#22705, facility_type#22699]
+Arguments: [code_version#22705 ASC NULLS FIRST, violation_number#22702 ASC NULLS FIRST], false, 0
+
+(6) Scan parquet 
+Output [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Batched: true
+Location: PreparedDeltaFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/lakehouse/gold/gold_violation_stats]
+PushedFilters: [IsNotNull(code_version), IsNotNull(violation_number)]
+ReadSchema: struct<code_version:string,violation_number:int,violation_title:string>
+
+(7) Filter
+Input [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Condition : (isnotnull(code_version#22707) AND isnotnull(violation_number#22708))
+
+(8) Exchange
+Input [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Arguments: hashpartitioning(code_version#22707, violation_number#22708, 16), ENSURE_REQUIREMENTS, [plan_id=13382]
+
+(9) Sort
+Input [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Arguments: [code_version#22707 ASC NULLS FIRST, violation_number#22708 ASC NULLS FIRST], false, 0
+
+(10) SortMergeJoin
+Left keys [2]: [code_version#22705, violation_number#22702]
+Right keys [2]: [code_version#22707, violation_number#22708]
+Join type: Inner
+Join condition: None
+
+(11) Project
+Output [2]: [facility_type#22699, violation_title#22709]
+Input [6]: [violation_number#22702, code_version#22705, facility_type#22699, code_version#22707, violation_number#22708, violation_title#22709]
+
+(12) HashAggregate
+Input [2]: [facility_type#22699, violation_title#22709]
+Keys [2]: [violation_title#22709, facility_type#22699]
+Functions [1]: [partial_count(1)]
+Aggregate Attributes [1]: [count#25162L]
+Results [3]: [violation_title#22709, facility_type#22699, count#25163L]
+
+(13) Exchange
+Input [3]: [violation_title#22709, facility_type#22699, count#25163L]
+Arguments: hashpartitioning(violation_title#22709, facility_type#22699, 16), ENSURE_REQUIREMENTS, [plan_id=13389]
+
+(14) HashAggregate
+Input [3]: [violation_title#22709, facility_type#22699, count#25163L]
+Keys [2]: [violation_title#22709, facility_type#22699]
+Functions [1]: [count(1)]
+Aggregate Attributes [1]: [count(1)#25029L]
+Results [3]: [violation_title#22709, facility_type#22699, count(1)#25029L AS n#25022L]
+
+(15) AdaptiveSparkPlan
+Output [3]: [violation_title#22709, facility_type#22699, n#25022L]
+Arguments: isFinalPlan=false
+
+
+--- AFTER (broadcast hash join):
+== Physical Plan ==
+AdaptiveSparkPlan (12)
++- HashAggregate (11)
+   +- Exchange (10)
+      +- HashAggregate (9)
+         +- Project (8)
+            +- BroadcastHashJoin Inner BuildRight (7)
+               :- Project (3)
+               :  +- Filter (2)
+               :     +- Scan parquet  (1)
+               +- BroadcastExchange (6)
+                  +- Filter (5)
+                     +- Scan parquet  (4)
+
+
+(1) Scan parquet 
+Output [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+Batched: true
+Location: PreparedDeltaFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/lakehouse/silver_violations]
+PushedFilters: [IsNotNull(code_version), IsNotNull(violation_number)]
+ReadSchema: struct<facility_type:string,violation_number:int,code_version:string>
+
+(2) Filter
+Input [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+Condition : (isnotnull(code_version#22705) AND isnotnull(violation_number#22702))
+
+(3) Project
+Output [3]: [violation_number#22702, code_version#22705, facility_type#22699]
+Input [4]: [facility_type#22699, violation_number#22702, code_version#22705, inspection_year#22697]
+
+(4) Scan parquet 
+Output [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Batched: true
+Location: PreparedDeltaFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/lakehouse/gold/gold_violation_stats]
+PushedFilters: [IsNotNull(code_version), IsNotNull(violation_number)]
+ReadSchema: struct<code_version:string,violation_number:int,violation_title:string>
+
+(5) Filter
+Input [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Condition : (isnotnull(code_version#22707) AND isnotnull(violation_number#22708))
+
+(6) BroadcastExchange
+Input [3]: [code_version#22707, violation_number#22708, violation_title#22709]
+Arguments: HashedRelationBroadcastMode(List(input[0, string, false], input[1, int, false]),false), [plan_id=14512]
+
+(7) BroadcastHashJoin
+Left keys [2]: [code_version#22705, violation_number#22702]
+Right keys [2]: [code_version#22707, violation_number#22708]
+Join type: Inner
+Join condition: None
+
+(8) Project
+Output [2]: [facility_type#22699, violation_title#22709]
+Input [6]: [violation_number#22702, code_version#22705, facility_type#22699, code_version#22707, violation_number#22708, violation_title#22709]
+
+(9) HashAggregate
+Input [2]: [facility_type#22699, violation_title#22709]
+Keys [2]: [violation_title#22709, facility_type#22699]
+Functions [1]: [partial_count(1)]
+Aggregate Attributes [1]: [count#26156L]
+Results [3]: [violation_title#22709, facility_type#22699, count#26157L]
+
+(10) Exchange
+Input [3]: [violation_title#22709, facility_type#22699, count#26157L]
+Arguments: hashpartitioning(violation_title#22709, facility_type#22699, 16), ENSURE_REQUIREMENTS, [plan_id=14517]
+
+(11) HashAggregate
+Input [3]: [violation_title#22709, facility_type#22699, count#26157L]
+Keys [2]: [violation_title#22709, facility_type#22699]
+Functions [1]: [count(1)]
+Aggregate Attributes [1]: [count(1)#26023L]
+Results [3]: [violation_title#22709, facility_type#22699, count(1)#26023L AS n#26016L]
+
+(12) AdaptiveSparkPlan
+Output [3]: [violation_title#22709, facility_type#22699, n#26016L]
+Arguments: isFinalPlan=false
+
+
+
+>>> broadcast join: before 0.445s  after 0.277s  speed-up x1.6
+
+==========================================================================================
+OPT 4: REPARTITIONING before a partitioned write (small-files problem)
+==========================================================================================
+without repartition:  1088 files, 132.6 MB
+with repartition   :    17 files, 109.5 MB
+
+>>> repartition by year before write (read query): before 0.321s  after 0.067s  speed-up x4.8
+
+==========================================================================================
+OPTIMIZATION SUMMARY (median seconds)
+==========================================================================================
+technique                                          before    after  speed-up
+partition pruning (vs. no-pruning filter)           0.250    0.123      2.0x
+caching (3 queries on parsed violations)           10.780    0.187     57.8x
+broadcast join                                      0.445    0.277      1.6x
+repartition by year before write (read query)       0.321    0.067      4.8x

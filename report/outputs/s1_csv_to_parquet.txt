@@ -1,0 +1,228 @@
+
+==========================================================================================
+1. Load CSV with an explicit schema
+==========================================================================================
+root
+ |-- inspection_id: integer (nullable = true)
+ |-- dba_name: string (nullable = true)
+ |-- aka_name: string (nullable = true)
+ |-- license_no: string (nullable = true)
+ |-- facility_type: string (nullable = true)
+ |-- risk: string (nullable = true)
+ |-- address: string (nullable = true)
+ |-- city: string (nullable = true)
+ |-- state: string (nullable = true)
+ |-- zip: string (nullable = true)
+ |-- inspection_date_raw: string (nullable = true)
+ |-- inspection_type: string (nullable = true)
+ |-- results: string (nullable = true)
+ |-- violations: string (nullable = true)
+ |-- latitude: double (nullable = true)
+ |-- longitude: double (nullable = true)
+ |-- location: string (nullable = true)
+
+rows in CSV: 320,014
+download date (UTC): 2026-12-18T01:37:52Z
++----------+----------+
+|  min_date|  max_date|
++----------+----------+
+|2010-01-04|2026-12-16|
++----------+----------+
+
+
+==========================================================================================
+2. Convert to Parquet, partitioned by inspection_year
+==========================================================================================
+wrote snappy  in    1.9s  size=110.2 MB
+wrote gzip    in    2.1s  size=64.3 MB
+wrote zstd    in    1.1s  size=57.9 MB
+wrote none    in    1.0s  size=295.2 MB
+
+partitions: ['inspection_year=2010', 'inspection_year=2011', 'inspection_year=2012', 'inspection_year=2013', 'inspection_year=2014', 'inspection_year=2015', 'inspection_year=2016', 'inspection_year=2017', 'inspection_year=2018', 'inspection_year=2019', 'inspection_year=2020', 'inspection_year=2021', 'inspection_year=2022', 'inspection_year=2023', 'inspection_year=2024', 'inspection_year=2025', 'inspection_year=2026']
+
+==========================================================================================
+3/4. Equivalent analytical queries: CSV vs Parquet (snappy)
+==========================================================================================
+
+--- Q1 results distribution (full scan, 1 column)
++--------------------+------+
+|results             |n     |
++--------------------+------+
+|Pass                |165705|
+|Fail                |61605 |
+|Pass w/ Conditions  |47321 |
+|Out of Business     |26123 |
+|No Entry            |14468 |
+|Not Ready           |4696  |
+|Business Not Located|96    |
++--------------------+------+
+
+CSV median 0.24s ['0.27', '0.24', '0.24'] | Parquet median 0.08s ['0.08', '0.09', '0.07'] | speed-up x3.2
+
+--- Q2 fail rate by risk in 2024 (year filter)
++---------------+-----------+---------+
+|risk           |inspections|fail_rate|
++---------------+-----------+---------+
+|NULL           |3          |0.0000   |
+|All            |10         |0.0000   |
+|Risk 1 (High)  |15252      |0.1856   |
+|Risk 2 (Medium)|3091       |0.1637   |
+|Risk 3 (Low)   |872        |0.1663   |
++---------------+-----------+---------+
+
+CSV median 0.29s ['0.29', '0.27', '0.29'] | Parquet median 0.07s ['0.07', '0.07', '0.07'] | speed-up x4.3
+
+--- Q3 top 10 facility types 2020-2026 with avg #violations
++-------------------------------+-----------+--------------+
+|facility_type                  |inspections|avg_violations|
++-------------------------------+-----------+--------------+
+|Restaurant                     |83819      |3.39          |
+|Grocery Store                  |12777      |3.61          |
+|School                         |7607       |2.43          |
+|Children's Services Facility   |4285       |1.9           |
+|Daycare Above and Under 2 Years|1754       |2.57          |
+|Bakery                         |1672       |3.73          |
+|Long Term Care                 |1063       |3.73          |
+|Daycare (2 - 6 Years)          |774        |1.97          |
+|Catering                       |743        |2.29          |
+|Mobile Food Preparer           |689        |2.0           |
++-------------------------------+-----------+--------------+
+
+CSV median 0.46s ['0.46', '0.46', '0.42'] | Parquet median 0.19s ['0.20', '0.19', '0.18'] | speed-up x2.4
+
+==========================================================================================
+Summary: query time (median of 3 runs after 1 warm-up)
+==========================================================================================
+query                                                       CSV (s)  Parquet (s)  speed-up
+Q1 results distribution (full scan, 1 column)                  0.24         0.08      3.2x
+Q2 fail rate by risk in 2024 (year filter)                     0.29         0.07      4.3x
+Q3 top 10 facility types 2020-2026 with avg #violations        0.46         0.19      2.4x
+
+==========================================================================================
+Query plans for Q2 (explain formatted)
+==========================================================================================
+### CSV
+
+== Physical Plan ==
+AdaptiveSparkPlan (9)
++- Sort (8)
+   +- Exchange (7)
+      +- HashAggregate (6)
+         +- Exchange (5)
+            +- HashAggregate (4)
+               +- Project (3)
+                  +- Filter (2)
+                     +- Scan csv  (1)
+
+
+(1) Scan csv 
+Output [3]: [Risk#5, Inspection Date#10, Results#12]
+Batched: false
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/raw/food_inspections.csv]
+ReadSchema: struct<Risk:string,Inspection Date:string,Results:string>
+
+(2) Filter
+Input [3]: [Risk#5, Inspection Date#10, Results#12]
+Condition : (year(cast(gettimestamp(Inspection Date#10, MM/dd/yyyy, TimestampType, try_to_timestamp, Some(UTC), true) as date)) = 2024)
+
+(3) Project
+Output [2]: [Risk#5 AS risk#23, Results#12 AS results#30]
+Input [3]: [Risk#5, Inspection Date#10, Results#12]
+
+(4) HashAggregate
+Input [2]: [risk#23, results#30]
+Keys [1]: [risk#23]
+Functions [2]: [partial_count(1), partial_avg(UnscaledValue(CASE WHEN (results#30 = Fail) THEN 1.0 ELSE 0.0 END))]
+Aggregate Attributes [3]: [count#561L, sum#562, count#563L]
+Results [4]: [risk#23, count#564L, sum#565, count#566L]
+
+(5) Exchange
+Input [4]: [risk#23, count#564L, sum#565, count#566L]
+Arguments: hashpartitioning(risk#23, 16), ENSURE_REQUIREMENTS, [plan_id=2323]
+
+(6) HashAggregate
+Input [4]: [risk#23, count#564L, sum#565, count#566L]
+Keys [1]: [risk#23]
+Functions [2]: [count(1), avg(UnscaledValue(CASE WHEN (results#30 = Fail) THEN 1.0 ELSE 0.0 END))]
+Aggregate Attributes [2]: [count(1)#559L, avg(UnscaledValue(CASE WHEN (results#30 = Fail) THEN 1.0 ELSE 0.0 END))#560]
+Results [3]: [risk#23, count(1)#559L AS inspections#557L, round(cast((avg(UnscaledValue(CASE WHEN (results#30 = Fail) THEN 1.0 ELSE 0.0 END))#560 / 10.0) as decimal(6,5)), 4) AS fail_rate#558]
+
+(7) Exchange
+Input [3]: [risk#23, inspections#557L, fail_rate#558]
+Arguments: rangepartitioning(risk#23 ASC NULLS FIRST, 16), ENSURE_REQUIREMENTS, [plan_id=2326]
+
+(8) Sort
+Input [3]: [risk#23, inspections#557L, fail_rate#558]
+Arguments: [risk#23 ASC NULLS FIRST], true, 0
+
+(9) AdaptiveSparkPlan
+Output [3]: [risk#23, inspections#557L, fail_rate#558]
+Arguments: isFinalPlan=false
+
+
+### Parquet
+
+== Physical Plan ==
+AdaptiveSparkPlan (8)
++- Sort (7)
+   +- Exchange (6)
+      +- HashAggregate (5)
+         +- Exchange (4)
+            +- HashAggregate (3)
+               +- Project (2)
+                  +- Scan parquet  (1)
+
+
+(1) Scan parquet 
+Output [3]: [risk#169, results#176, inspection_year#181]
+Batched: true
+Location: InMemoryFileIndex [file:/Users/mrtecheg/Documents/spark-assignment/data/parquet/inspections_snappy]
+PartitionFilters: [isnotnull(inspection_year#181), (inspection_year#181 = 2024)]
+ReadSchema: struct<risk:string,results:string>
+
+(2) Project
+Output [2]: [risk#169, results#176]
+Input [3]: [risk#169, results#176, inspection_year#181]
+
+(3) HashAggregate
+Input [2]: [risk#169, results#176]
+Keys [1]: [risk#169]
+Functions [2]: [partial_count(1), partial_avg(UnscaledValue(CASE WHEN (results#176 = Fail) THEN 1.0 ELSE 0.0 END))]
+Aggregate Attributes [3]: [count#571L, sum#572, count#573L]
+Results [4]: [risk#169, count#574L, sum#575, count#576L]
+
+(4) Exchange
+Input [4]: [risk#169, count#574L, sum#575, count#576L]
+Arguments: hashpartitioning(risk#169, 16), ENSURE_REQUIREMENTS, [plan_id=2345]
+
+(5) HashAggregate
+Input [4]: [risk#169, count#574L, sum#575, count#576L]
+Keys [1]: [risk#169]
+Functions [2]: [count(1), avg(UnscaledValue(CASE WHEN (results#176 = Fail) THEN 1.0 ELSE 0.0 END))]
+Aggregate Attributes [2]: [count(1)#569L, avg(UnscaledValue(CASE WHEN (results#176 = Fail) THEN 1.0 ELSE 0.0 END))#570]
+Results [3]: [risk#169, count(1)#569L AS inspections#567L, round(cast((avg(UnscaledValue(CASE WHEN (results#176 = Fail) THEN 1.0 ELSE 0.0 END))#570 / 10.0) as decimal(6,5)), 4) AS fail_rate#568]
+
+(6) Exchange
+Input [3]: [risk#169, inspections#567L, fail_rate#568]
+Arguments: rangepartitioning(risk#169 ASC NULLS FIRST, 16), ENSURE_REQUIREMENTS, [plan_id=2348]
+
+(7) Sort
+Input [3]: [risk#169, inspections#567L, fail_rate#568]
+Arguments: [risk#169 ASC NULLS FIRST], true, 0
+
+(8) AdaptiveSparkPlan
+Output [3]: [risk#169, inspections#567L, fail_rate#568]
+Arguments: isFinalPlan=false
+
+
+
+==========================================================================================
+5. Storage size and Parquet compression options
+==========================================================================================
+format                       size   vs CSV  write (s)  Q1 full scan (s)   Q2 (s)
+CSV (raw)                341.6 MB     100%          -              0.24     0.29
+Parquet snappy           110.2 MB    32.2%        1.9              0.06     0.06
+Parquet gzip              64.3 MB    18.8%        2.1              0.06     0.05
+Parquet zstd              57.9 MB    17.0%        1.1              0.06     0.05
+Parquet none             295.2 MB    86.4%        1.0              0.06     0.05
+Parquet snappy (flat)    103.7 MB    30.3%
