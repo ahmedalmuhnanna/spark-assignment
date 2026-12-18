@@ -1,7 +1,7 @@
 # Chicago Food Inspections – Spark Lakehouse Pipeline
 
 Big Data Engineering with Apache Spark. The full write-up with all evidence is in
-[`report/REPORT.md`](report/REPORT.md).
+[`report/REPORT.pdf`](report/REPORT.pdf) (same content as [`report/REPORT.md`](report/REPORT.md)).
 
 ```
 CSV (raw) ──► Parquet (partitioned by year) ──► Bronze Delta ──► Silver Delta ──► Gold Delta

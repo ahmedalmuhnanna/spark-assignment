@@ -231,7 +231,19 @@ Most associated with failure (fail rate when present ÷ base fail rate 22.75 %):
 
 Failed inspections average **6.25** violations (median 6) vs **2.39** for passes (median 2).
 
-### 4.4 Findings
+### 4.4 Charts
+
+![Inspection outcomes by year](figures/fig_outcomes_by_year.png)
+
+![Fail rate by risk](figures/fig_fail_rate_by_risk.png)
+
+![Fail rate by facility type](figures/fig_fail_rate_by_facility.png)
+
+![Top 10 violations](figures/fig_top_violations.png)
+
+![Fail rate by ZIP](figures/fig_fail_rate_by_zip_map.png)
+
+### 4.5 Findings
 1. **The most frequent violations are not the ones that fail you.** #55 (facility maintenance) is
    by far the most common, but only 32.5 % of inspections with it fail. Pests (#38), warewashing (#48) and
    an un-corrected previous violation (#60) triple the chance of failing (lift ≥ 3). Pests alone appear in
